@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Memos</string>
+    <string name="widget_note_label">Notatka / Checklista</string>
+    <string name="widget_note_description">Przypnij konkretną notatkę z Memos na ekran główny i odhaczaj pozycje checklisty bezpośrednio z widgetu.</string>
+    <string name="widget_voice_label">Notatka głosowa</string>
+    <string name="widget_voice_description">Szybkie nagrywanie notatki głosowej z transkrypcją STT prosto z ekranu głównego.</string>
+    <string name="widget_configure_title">Wybierz notatkę do widgetu</string>
+    <string name="shortcut_voice_short">Głosowa</string>
+    <string name="shortcut_voice_long">Nowa notatka głosowa</string>
+    <string name="shortcut_new_short">Nowa</string>
+    <string name="shortcut_new_long">Nowa notatka</string>
+</resources>
