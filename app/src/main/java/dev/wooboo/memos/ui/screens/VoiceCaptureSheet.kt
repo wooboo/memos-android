@@ -14,23 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -49,13 +44,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.wooboo.memos.audio.VoiceRecorder
-import dev.wooboo.memos.model.ChecklistMarkdown
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
-private enum class VoicePhase { IDLE, RECORDING, TRANSCRIBING, READY }
+private enum class VoicePhase { IDLE, RECORDING, TRANSCRIBING, ERROR }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -77,23 +71,21 @@ fun VoiceCaptureSheet(
     var elapsedMs by remember { mutableLongStateOf(0L) }
     var level by remember { mutableFloatStateOf(0f) }
     var recordedFile by remember { mutableStateOf<File?>(null) }
-    var rawTranscript by remember { mutableStateOf("") }
-    var editableText by remember { mutableStateOf("") }
-    var asChecklist by remember { mutableStateOf(false) }
-    var attachAudio by remember { mutableStateOf(defaultAttachAudio) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var handedOffFile by remember { mutableStateOf(false) }
 
     fun startRecordingInternal() {
         errorText = null
         recordedFile?.delete()
         recordedFile = null
+        handedOffFile = false
         runCatching {
             recorder.start()
             phase = VoicePhase.RECORDING
             elapsedMs = 0L
         }.onFailure { err ->
             errorText = "Nie udało się uruchomić mikrofonu: ${err.message}"
-            phase = VoicePhase.IDLE
+            phase = VoicePhase.ERROR
         }
     }
 
@@ -104,6 +96,7 @@ fun VoiceCaptureSheet(
             startRecordingInternal()
         } else {
             errorText = "Potrzebne jest uprawnienie do mikrofonu."
+            phase = VoicePhase.ERROR
         }
     }
 
@@ -119,11 +112,11 @@ fun VoiceCaptureSheet(
         }
     }
 
-    fun stopAndTranscribe() {
+    fun stopTranscribeAndSave() {
         val file = recorder.stop()
         if (file == null) {
             errorText = "Nagranie było zbyt krótkie lub puste."
-            phase = VoicePhase.IDLE
+            phase = VoicePhase.ERROR
             return
         }
         recordedFile = file
@@ -132,16 +125,24 @@ fun VoiceCaptureSheet(
         scope.launch {
             onTranscribe(file)
                 .onSuccess { text ->
-                    rawTranscript = text
-                    editableText = if (asChecklist) ChecklistMarkdown.transcriptToChecklist(text) else text
-                    phase = VoicePhase.READY
-                    if (text.isBlank()) {
-                        errorText = "STT zwróciło pusty tekst — możesz wpisać notatkę ręcznie lub nagrać ponownie."
+                    val cleaned = text.trim()
+                    if (cleaned.isEmpty()) {
+                        file.delete()
+                        recordedFile = null
+                        errorText = "Nie rozpoznano mowy. Spróbuj ponownie."
+                        phase = VoicePhase.ERROR
+                    } else if (forEditorInsert) {
+                        file.delete()
+                        recordedFile = null
+                        onInsertIntoEditor(cleaned)
+                    } else {
+                        handedOffFile = true
+                        onSaveNewMemo(cleaned, file, defaultAttachAudio)
                     }
                 }
                 .onFailure { err ->
                     errorText = err.message ?: "Błąd transkrypcji STT"
-                    phase = VoicePhase.READY
+                    phase = VoicePhase.ERROR
                 }
         }
     }
@@ -166,13 +167,16 @@ fun VoiceCaptureSheet(
             if (recorder.isRecording) {
                 recorder.cancel()
             }
+            if (!handedOffFile) {
+                recordedFile?.delete()
+            }
         }
     }
 
     ModalBottomSheet(
         onDismissRequest = {
             recorder.cancel()
-            recordedFile?.delete()
+            if (!handedOffFile) recordedFile?.delete()
             onDismiss()
         },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -186,7 +190,7 @@ fun VoiceCaptureSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = if (forEditorInsert) "Dyktowanie (Parakeet STT)" else "Notatka głosowa (Parakeet STT)",
+                text = if (forEditorInsert) "Dyktowanie (Parakeet STT)" else "Notatka głosowa",
                 style = MaterialTheme.typography.titleMedium,
             )
 
@@ -232,7 +236,7 @@ fun VoiceCaptureSheet(
                             color = MaterialTheme.colorScheme.error,
                         )
                         FilledIconButton(
-                            onClick = { stopAndTranscribe() },
+                            onClick = { stopTranscribeAndSave() },
                             modifier = Modifier.size(76.dp),
                             shape = CircleShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -240,103 +244,54 @@ fun VoiceCaptureSheet(
                                 contentColor = MaterialTheme.colorScheme.onError,
                             ),
                         ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Zatrzymaj i transkrybuj", modifier = Modifier.size(36.dp))
+                            Icon(Icons.Default.Stop, contentDescription = "Zatrzymaj i zapisz", modifier = Modifier.size(36.dp))
                         }
-                        Text("Zatrzymaj i wyślij do Parakeet STT", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (forEditorInsert) {
+                                "Zatrzymaj — tekst wstawi się od razu"
+                            } else {
+                                "Zatrzymaj — notatka zapisze się od razu"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
 
                     VoicePhase.TRANSCRIBING -> {
                         Spacer(Modifier.height(8.dp))
                         CircularProgressIndicator()
-                        Text("Transkrypcja przez Parakeet Ultra...", style = MaterialTheme.typography.bodyMedium)
+                        Text("Transkrypcja i zapisywanie...", style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(8.dp))
                     }
 
-                    VoicePhase.READY -> {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            FilterChip(
-                                selected = !asChecklist,
-                                onClick = {
-                                    asChecklist = false
-                                    if (rawTranscript.isNotBlank()) editableText = rawTranscript
-                                },
-                                label = { Text("Notatka") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Notes, null, Modifier.size(16.dp)) },
-                            )
-                            FilterChip(
-                                selected = asChecklist,
-                                onClick = {
-                                    asChecklist = true
-                                    val source = rawTranscript.ifBlank { editableText }
-                                    editableText = ChecklistMarkdown.transcriptToChecklist(source)
-                                },
-                                label = { Text("Checklista") },
-                                leadingIcon = { Icon(Icons.Default.CheckBox, null, Modifier.size(16.dp)) },
+                    VoicePhase.ERROR -> {
+                        if (!errorText.isNullOrBlank()) {
+                            Text(
+                                text = errorText!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
-
-                        OutlinedTextField(
-                            value = editableText,
-                            onValueChange = { editableText = it },
-                            label = { Text("Transkrypcja") },
-                            minLines = 3,
-                            maxLines = 8,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        if (!forEditorInsert && recordedFile != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Checkbox(
-                                    checked = attachAudio,
-                                    onCheckedChange = { attachAudio = it },
-                                )
-                                Text(
-                                    "Załącz oryginalne audio (.m4a)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            }
-                        }
-
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             OutlinedButton(
+                                onClick = {
+                                    recordedFile?.delete()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Zamknij")
+                            }
+                            Button(
                                 onClick = { requestAndStartRecording() },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text("Nagraj ponownie")
                             }
-                            Button(
-                                onClick = {
-                                    if (forEditorInsert) {
-                                        recordedFile?.delete()
-                                        onInsertIntoEditor(editableText)
-                                    } else {
-                                        onSaveNewMemo(editableText, recordedFile, attachAudio)
-                                    }
-                                },
-                                enabled = editableText.isNotBlank(),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(if (forEditorInsert) "Wstaw tekst" else "Zapisz w Memos")
-                            }
                         }
                     }
-                }
-
-                if (!errorText.isNullOrBlank()) {
-                    Text(
-                        text = errorText!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
                 }
             }
         }
